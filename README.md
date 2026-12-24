@@ -11,7 +11,7 @@ An interactive direct numerical simulation (DNS) of turbulent open channel flow 
 
 - **Discretisation:** second-order central finite differences on a staggered (MAC) grid, with the convective terms in divergence form. The grid is uniform in x and z and clustered towards the wall in y with a tanh mapping.
 - **Time integration:** low-storage third-order Runge–Kutta for convection and the x–z viscous terms, with Crank–Nicolson for the wall-normal viscous term. The default is the four-stage scheme of the SIMSON user guide (Table 5.1) with CFL = 2.5; option `rk: 3` (C++: `Params::rk = 3`) selects the three-stage scheme of Wray. The CFL number is |u|/Δx + |v|/Δy + |w|/Δz.
-- **Pressure:** a fractional-step projection at every stage. The Poisson equation is solved exactly with FFTs in x and z (modified wavenumbers) and a tridiagonal solve in y, which keeps the discrete divergence at round-off level. The FFT is radix-2 for powers of two and a self-sorting mixed-radix (Stockham) transform for N = 2^a 3^b 5^c; other sizes fall back to a plain DFT.
+- **Pressure:** a pressure-correction projection at every stage, as in [CaNS](https://github.com/CaNS-World/CaNS): the old pressure gradient (fluctuating and mean) is in the predictor, the Poisson equation gives the correction φ, and p is updated with φ − ½ν α Δt ∂²φ/∂y², where the last term accounts for the implicit wall-normal diffusion. This makes the velocity second order in time. The Poisson equation is solved exactly with FFTs in x and z (modified wavenumbers) and a tridiagonal solve in y, which keeps the discrete divergence at round-off level. The FFT is radix-2 for powers of two and a self-sorting mixed-radix (Stockham) transform for N = 2^a 3^b 5^c; other sizes fall back to a plain DFT.
 - **Initial condition:** a turbulent (1/7 power law) or laminar mean profile, plus large-scale divergence-free modes and weak noise.
 
 The default case is Re_b = 3200 (Re_τ ≈ 200) in a 4h × 2h box on a 64 × 64 × 64 grid (Δx⁺ ≈ 13, Δz⁺ ≈ 6). The resolution is coarse for a second-order scheme, so treat the statistics as indicative. Smaller grids run much faster, especially in the browser.
@@ -93,20 +93,20 @@ Results (Re = 100 for the grid refinement, Re = 1000 for the time refinement; la
 |---|---|---|---|---|
 | error | 0.95 | 0.21 | 0.045 | 0.011 |
 
-| dt (16³, t = 1, against dt = 1/2560) | 0.04 | 0.02 | 0.01 | 0.005 | 0.0025 |
+| dt (16³, t = 1, against dt = 1/2560, pressure-correction scheme) | 0.04 | 0.02 | 0.01 | 0.005 | 0.0025 |
 |---|---|---|---|---|---|
-| 3 stages | 5.6e-4 | 6.6e-5 | 2.2e-5 | 1.1e-5 | 4.9e-6 |
-| 4 stages | 7.8e-5 | 3.9e-5 | 1.9e-5 | 9.1e-6 | 4.2e-6 |
+| 3 stages | 5.6e-4 | 6.6e-5 | 8.5e-6 | 1.1e-6 | 1.4e-7 |
+| 4 stages | 4.2e-5 | 3.1e-6 | 3.3e-7 | 5.7e-8 | 1.3e-8 |
 
 - Second order in space; the discrete divergence stays at round-off. The two solvers (C++ in double precision)
   give the same errors to all printed digits, and both RK variants give the same spatial errors.
-- In time, both schemes converge at first order at small dt, with the same error. This error is the same at
-  Re = 100 and 1000, so it does not come from the viscous splitting. It is most likely the wall slip of the
-  non-incremental projection (no pressure gradient in the predictor), which is O(Δt) in both schemes.
-- At large dt the third-order Runge–Kutta error dominates. There the four-stage scheme is 7× more accurate.
-- `rk: 3` reproduces the earlier solver bitwise (JavaScript and C++, single and double precision).
+- In time, the third-order Runge–Kutta error dominates here because the exact pressure is zero; the four-stage scheme
+  tends to second order at small dt. At large dt it is 13 times more accurate than the three-stage scheme.
+- Versions up to 1.3 left the pressure gradient out of the predictor. That gave a wall slip and first order in time.
 
-**Stability** (default case, Re_b = 3200, 64³, C++ in single precision, t = 40–150): both schemes run at CFL 2.0, and the four-stage scheme at the default CFL 2.5.
+**Stability**: with the pressure-correction scheme the default case (C++, single precision) runs at the default CFL 2.5
+(64³ to t = 80, mean Re_τ = 199.5) and on 32³ at CFL 2.5, 2.8 and 3.5 to t = 100. The following was measured with the scheme
+of version 1.3 (Re_b = 3200, 64³, t = 40–150): both schemes run at CFL 2.0, and the four-stage scheme at the default CFL 2.5.
 Above CFL ≈ 3.0 (three stages) or ≈ 3.8 (four stages) Δt stops growing because grid-scale noise raises the maximum
 velocity. The three-stage scheme blows up at CFL 5, the four-stage scheme at 8.5. A four-stage step costs about
 1.4 times a three-stage step.
@@ -119,13 +119,18 @@ Largest errors, C++ in double precision:
 
 | grid | u | v | w | p |
 |---|---|---|---|---|
-| 24 × 30 × 20 | 1.2e-1 | 9.1e-3 | 3.7e-2 | 8.5e-3 |
+| 24 × 30 × 20 | 1.2e-1 | 9.0e-3 | 3.7e-2 | 8.7e-3 |
 | 48 × 60 × 40 | 2.8e-2 | 2.5e-3 | 8.2e-3 | 2.2e-3 |
-| order | 2.16 | 1.88 | 2.18 | 1.96 |
+| order | 2.16 | 1.88 | 2.18 | 1.95 |
 
-Single precision gives the same errors to the digits shown. `ocdns_mms ptime` repeats the time refinement with this
-pressure: still first order, but the error is about 90 times larger than with zero pressure (6.9e-3 against 7.8e-5 at
-Δt = 0.04). It is largest at the wall, as expected from the wall slip of the projection.
+`ocdns_mms ptime` repeats the time refinement with this pressure (Re = 1000, 16³, four stages, largest error of u, v, w):
+
+| dt | 0.04 | 0.02 | 0.01 | 0.005 | 0.0025 |
+|---|---|---|---|---|---|
+| pressure correction | 1.4e-4 | 3.5e-5 | 8.7e-6 | 2.2e-6 | 5.0e-7 |
+| version 1.3 | 6.9e-3 | 3.4e-3 | 1.7e-3 | 8.1e-4 | 3.7e-4 |
+
+The order is 2.0 (1.0 in version 1.3), and at dt = 0.04 the error is 50 times smaller.
 
 ### Single terms
 
@@ -160,21 +165,23 @@ Error of ω_i, error of c, and rms error of the whole wave (C++ in double precis
 
 | wave | theory ω_i, c | 16 × 32 | 32 × 64 | 64 × 128 | wave-error ratios |
 |---|---|---|---|---|---|
-| laminar, 2D (Re_b 6667) | −0.07635, 0.4158 | −1.7 %, −2.7 %, 0.17 | −0.4 %, −0.7 %, 0.043 | −0.1 %, −0.2 %, 0.011 | 4.00, 4.00 |
-| laminar, oblique | −0.08155, 0.4145 | −2.4 %, −2.6 %, 0.17 | −0.6 %, −0.7 %, 0.042 | −0.2 %, −0.2 %, 0.010 | 4.01, 4.00 |
-| Blasius, 2D (growing) | +0.00998, 0.4387 | −36 %, −3.4 %, 0.44 | −9 %, −0.9 %, 0.12 | −2 %, −0.2 %, 0.029 | 3.85, 3.97 |
-| Blasius, oblique | −0.00334, 0.4498 | +82 %, −3.3 %, 0.44 | +20 %, −0.8 %, 0.11 | +5 %, −0.2 %, 0.029 | 3.86, 3.97 |
+| laminar, 2D (Re_b 6667) | −0.07635, 0.4158 | −1.6 %, −2.7 %, 0.17 | −0.4 %, −0.7 %, 0.043 | −0.1 %, −0.2 %, 0.011 | 4.00, 4.00 |
+| laminar, oblique | −0.08155, 0.4145 | −2.4 %, −2.6 %, 0.17 | −0.6 %, −0.7 %, 0.042 | −0.1 %, −0.2 %, 0.010 | 4.01, 4.00 |
+| Blasius, 2D (growing) | +0.00998, 0.4387 | −40 %, −3.3 %, 0.44 | −10 %, −0.8 %, 0.11 | −3 %, −0.2 %, 0.029 | 3.84, 3.96 |
+| Blasius, oblique | −0.00334, 0.4498 | +92 %, −3.2 %, 0.44 | +23 %, −0.8 %, 0.11 | +6 %, −0.2 %, 0.029 | 3.86, 3.97 |
 
 Grids are N_x × N_y; the oblique waves use N_z = N_x.
 
 - Second order in space for all waves. The JavaScript solver gives the same errors for the two-dimensional waves.
+- The results hardly depend on the time step: on 64 × 128 the growth rate changes by less than 0.2 % of its value between
+  CFL 0.08 and 2.5 (in version 1.3 by 9 % for the Blasius wave).
 - The growth rate needs a fine grid because it is a small difference of large terms.
 - Linear stability limits for pure convection: CFL 1.73 with three stages and 2.83 with four. The runs agree: three
   stages are stable at 1.5 and blow up at 2.3, four are stable at 2.5 and blow up at 3.7. The default 2.5 is inside the
   limit. Turbulent flow tolerates somewhat more (see above).
-- Single precision agrees with double at practical time steps (growth rate within 0.05 % of the theoretical value at
-  CFL 1.2 and 2.5), but gets worse for very small Δt, where the increments approach the rounding error of the velocity:
-  at CFL 0.06 the Blasius wave (amplitude 10⁻³) even decays. Use `-DOCDNS_DOUBLE` for such runs.
+- Single precision agrees with double at practical time steps (growth rate within 0.5 % at CFL 1.2 and 2.5), but the
+  Blasius growth rate scatters by up to about 13 % for CFL below 0.6, where the increments approach the rounding error of
+  the velocity (wave amplitude 10⁻³). Use `-DOCDNS_DOUBLE` for such runs.
 
 ## Android app
 
