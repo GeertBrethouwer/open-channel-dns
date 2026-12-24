@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Install the release APK on an emulator (signed with a throwaway key), press Run and check that the C++ solver
+# advances. Used by .github/workflows/android-release.yml. Usage: test/android_smoke.sh app-release-unsigned.apk
+set -euo pipefail
+APK=$1; ID=io.github.geertbrethouwer.openchanneldns
+SDK=$ANDROID_HOME; BIN=$SDK/cmdline-tools/latest/bin; ADB=$SDK/platform-tools/adb
+mkdir -p smoke
+sudo chmod 666 /dev/kvm
+IMG="system-images;android-35;google_apis;x86_64"
+yes | "$BIN/sdkmanager" --licenses > /dev/null || true
+"$BIN/sdkmanager" "$IMG" emulator platform-tools > /dev/null
+export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p "$ANDROID_AVD_HOME"
+echo no | "$BIN/avdmanager" create avd -n smoke -k "$IMG" -d pixel_6 --force > /dev/null
+"$SDK/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 > smoke/emulator.log 2>&1 &
+timeout 300 "$ADB" wait-for-device
+timeout 400 bash -c "until [ \"\$($ADB shell getprop sys.boot_completed | tr -d '\r')\" = 1 ]; do sleep 3; done"
+
+BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+keytool -genkeypair -keystore /tmp/t.ks -storepass throwaway -alias t -keyalg RSA -validity 30 -dname CN=test 2> /dev/null
+"$BT/apksigner" sign --ks /tmp/t.ks --ks-pass pass:throwaway --out /tmp/test.apk "$APK"
+"$ADB" install /tmp/test.apk
+"$ADB" logcat -c
+"$ADB" shell am start -W -n "$ID/.MainActivity"
+
+# Text of the page as seen by accessibility services, one node per line
+dump() { "$ADB" shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 && "$ADB" shell cat /sdcard/ui.xml | tr '>' '>\n' | sed 's/></>\n</g' > smoke/ui.xml; }
+finish() { "$ADB" exec-out screencap -p > smoke/screen.png || true; "$ADB" logcat -d > smoke/logcat.txt || true; }
+trap finish EXIT
+run=""
+for _ in $(seq 30); do
+  sleep 4
+  dump || continue
+  run=$(grep -oE 'text="Run"[^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' smoke/ui.xml | grep -oE '[0-9]+,[0-9]+' | tr '\n' ',' | head -c 60 || true)
+  [ -n "$run" ] && break
+done
+[ -n "$run" ] || { echo "FAIL: no Run button"; exit 1; }
+cp smoke/ui.xml smoke/ui_before.xml
+IFS=, read -r x1 y1 x2 y2 _ <<< "$run"
+"$ADB" shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+sleep 25
+finish
+# The running page redraws all the time, so uiautomator may not find it idle; pause it first (same button).
+"$ADB" shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+sleep 4
+for _ in 1 2 3 4 5; do dump && break; sleep 3; done
+"$ADB" exec-out screencap -p > smoke/paused.png
+grep -oE '(text|content-desc)="[^"]+"' smoke/ui.xml | head -40 | tee smoke/text.txt
+"$ADB" shell pidof "$ID" > /dev/null || { echo "FAIL: the app is not running"; exit 1; }
+"$ADB" logcat -d | grep -E 'FATAL EXCEPTION|Fatal signal|UnsatisfiedLink' && { echo "FAIL: crash"; exit 1; }
+grep -q 'C++' smoke/text.txt || { echo "FAIL: the page does not use the C++ solver"; exit 1; }
+# the time shown after "t" must have advanced
+cmp -s <(grep -oE 'text="[^"]*"' smoke/ui_before.xml) <(grep -oE 'text="[^"]*"' smoke/ui.xml) && { echo "FAIL: nothing changed"; exit 1; }
+echo PASS

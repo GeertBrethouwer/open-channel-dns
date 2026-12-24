@@ -186,3 +186,15 @@ cd android && ./gradlew assembleDebug
 
 The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
+### Release build
+
+The workflow `.github/workflows/android-release.yml` builds the release APK on GitHub, starts it on an emulator
+(`test/android_smoke.sh`) and signs it. It runs for tags `android-v*` and from the Actions tab; the APK is attached to the
+run as `OpenChannelDNS-release`. Signing needs a key, made once and backed up: updates must use the same key.
+
+```bash
+keytool -genkeypair -keystore ocdns-release.keystore -storetype PKCS12 -alias ocdns -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Add two repository secrets (Settings, Secrets and variables, Actions): `ANDROID_KEYSTORE_BASE64`, the keystore file in
+base64, and `ANDROID_KEYSTORE_PASSWORD`, its password. Without them the workflow leaves the APK unsigned.
