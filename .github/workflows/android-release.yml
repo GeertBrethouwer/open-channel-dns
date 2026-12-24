@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: "17" }
+        with: { distribution: temurin, java-version: "17", cache: gradle }
       - name: Install NDK and CMake
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
@@ -29,7 +29,13 @@ jobs:
         run: python3 build.py && git diff --exit-code
       - name: Build
         working-directory: android
-        run: sh ./gradlew --no-daemon assembleRelease
+        # Maven Central sometimes answers "429 Too Many Requests"; downloads that worked are kept between attempts.
+        run: |
+          for wait in 60 120 240 0; do
+            sh ./gradlew --no-daemon assembleRelease && exit 0
+            sleep "$wait"
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned

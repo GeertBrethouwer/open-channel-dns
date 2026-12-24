@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.geertbrethouwer.openchanneldns"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
         ndk {
             // phones (arm64) and the desktop emulator (x86_64)
             abiFilters += listOf("arm64-v8a", "x86_64")
