@@ -41,6 +41,9 @@ Both solvers implement the same algorithm and start from the same random field. 
 | `native/ocdns.hpp` | C++ port of the solver (header only, multithreaded) |
 | `native/test_main.cpp` | Desktop test for the C++ solver (FFT accuracy, divergence, timing) |
 | `test/mms.js`, `native/mms_main.cpp` | Manufactured-solution tests of the two solvers (see below) |
+| `test/ts.js`, `native/ts_main.cpp` | Tollmien–Schlichting wave tests of the two solvers (see below) |
+| `native/ops_main.cpp` | Tests of single terms of the C++ solver |
+| `test/ts_modes.py`, `test/ts_modes.txt` | Reference waves from linear stability theory (needs numpy and scipy to regenerate) |
 | `android/` | Android app: WebView with the page, JNI bridge (`app/src/main/cpp/ocdns_jni.cpp`) to the C++ solver |
 | `android/app/src/main/assets/index.html` | The page as used inside the app (written by `build.py`) |
 
@@ -107,6 +110,71 @@ Results (Re = 100 for the grid refinement, Re = 1000 for the time refinement; la
 Above CFL ≈ 3.0 (three stages) or ≈ 3.8 (four stages) Δt stops growing because grid-scale noise raises the maximum
 velocity. The three-stage scheme blows up at CFL 5, the four-stage scheme at 8.5. A four-stage step costs about
 1.4 times a three-stage step.
+
+### Manufactured solution with pressure
+
+The solution above has zero pressure. `ocdns_mms pressure` adds p = A(t)(1 + sin 2y) cos(ax + bz), whose gradient is
+non-zero at both boundaries, and uses unequal grid sizes that are not powers of two (Re = 100, Δt ~ Δx², t = 0.48).
+Largest errors, C++ in double precision:
+
+| grid | u | v | w | p |
+|---|---|---|---|---|
+| 24 × 30 × 20 | 1.2e-1 | 9.1e-3 | 3.7e-2 | 8.5e-3 |
+| 48 × 60 × 40 | 2.8e-2 | 2.5e-3 | 8.2e-3 | 2.2e-3 |
+| order | 2.16 | 1.88 | 2.18 | 1.96 |
+
+Single precision gives the same errors to the digits shown. `ocdns_mms ptime` repeats the time refinement with this
+pressure: still first order, but the error is about 90 times larger than with zero pressure (6.9e-3 against 7.8e-5 at
+Δt = 0.04). It is largest at the wall, as expected from the wall slip of the projection.
+
+### Single terms
+
+`native/ops_main.cpp` checks two parts that the full solutions hardly test: the explicit right-hand side (convection
+and x–z diffusion) for a smooth field of order one, and the Crank–Nicolson step for pure wall-normal diffusion. Both are
+second order (Hu, Hv, Hw: 2.00, 2.00, 1.99 between 64³ and 128³; diffusion: 2.00 in time). As a check of the tests
+themselves, five errors were put into copies of the solver (Crank–Nicolson weight, wall ghost value, grid spacing in the v
+convection, z wavenumber, Runge–Kutta coefficient); each made at least one test fail.
+
+```bash
+c++ -O3 -std=c++17 -DOCDNS_DOUBLE native/ops_main.cpp -o build/ocdns_ops && ./build/ocdns_ops
+```
+
+## Verification with Tollmien–Schlichting waves
+
+A small wave from linear stability theory is added to the base flow and advanced with the full nonlinear solver to
+t = 15; its growth rate ω_i and phase speed c are compared with theory. The reference (Orr–Sommerfeld and Squire
+equations, Chebyshev collocation) reproduces Orszag's c = 0.23752649 + 0.00373967i for plane Poiseuille flow.
+
+```bash
+c++ -O3 -std=c++17 -DOCDNS_DOUBLE native/ts_main.cpp -o build/ocdns_ts && ./build/ocdns_ts all 4
+```
+```bash
+node test/ts.js
+```
+
+The unstable TS wave of plane Poiseuille flow has v even about the centreline. The free-slip surface requires v = 0
+there, so it cannot occur in this flow and all waves on the laminar profile decay. A growing wave is tested on a Blasius
+profile (displacement thickness 0.15), which a body force holds steady.
+
+Error of ω_i, error of c, and rms error of the whole wave (C++ in double precision, Δt ~ Δx², γ = 1.8):
+
+| wave | theory ω_i, c | 16 × 32 | 32 × 64 | 64 × 128 | wave-error ratios |
+|---|---|---|---|---|---|
+| laminar, 2D (Re_b 6667) | −0.07635, 0.4158 | −1.7 %, −2.7 %, 0.17 | −0.4 %, −0.7 %, 0.043 | −0.1 %, −0.2 %, 0.011 | 4.00, 4.00 |
+| laminar, oblique | −0.08155, 0.4145 | −2.4 %, −2.6 %, 0.17 | −0.6 %, −0.7 %, 0.042 | −0.2 %, −0.2 %, 0.010 | 4.01, 4.00 |
+| Blasius, 2D (growing) | +0.00998, 0.4387 | −36 %, −3.4 %, 0.44 | −9 %, −0.9 %, 0.12 | −2 %, −0.2 %, 0.029 | 3.85, 3.97 |
+| Blasius, oblique | −0.00334, 0.4498 | +82 %, −3.3 %, 0.44 | +20 %, −0.8 %, 0.11 | +5 %, −0.2 %, 0.029 | 3.86, 3.97 |
+
+Grids are N_x × N_y; the oblique waves use N_z = N_x.
+
+- Second order in space for all waves. The JavaScript solver gives the same errors for the two-dimensional waves.
+- The growth rate needs a fine grid because it is a small difference of large terms.
+- Linear stability limits for pure convection: CFL 1.73 with three stages and 2.83 with four. The runs agree: three
+  stages are stable at 1.5 and blow up at 2.3, four are stable at 2.5 and blow up at 3.7. The default 2.5 is inside the
+  limit. Turbulent flow tolerates somewhat more (see above).
+- Single precision agrees with double at practical time steps (growth rate within 0.05 % of the theoretical value at
+  CFL 1.2 and 2.5), but gets worse for very small Δt, where the increments approach the rounding error of the velocity:
+  at CFL 0.06 the Blasius wave (amplitude 10⁻³) even decays. Use `-DOCDNS_DOUBLE` for such runs.
 
 ## Android app
 

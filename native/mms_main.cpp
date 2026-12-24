@@ -1,6 +1,6 @@
 // Manufactured-solution (MMS) test of the native solver; the same exact solution as test/mms.js.
 //   c++ -O3 -std=c++17 -DOCDNS_DOUBLE native/mms_main.cpp -o build/ocdns_mms
-// Usage: ocdns_mms [space|time|all] [threads] [Re]
+// Usage: ocdns_mms [space|time|pressure|ptime|all] [threads] [Re]
 //
 // Exact solution (no-slip wall at y = 0, free-slip surface at y = 1), a = 2 pi/Lx, b = 2 pi/Lz:
 //   x-y mode   u =  A1 G'(y) sin(ax),          v = -a A1 G(y) cos(ax)
@@ -9,12 +9,25 @@
 //   mean       u = 1.5 (2y - y^2),             w = Wm(t) P(y)
 // G = y^2 (1 - y)(3 - 2y), P = sin(pi y/2); zero pressure; body force F = du/dt + (u . grad) u - nu lap u
 // added at every Runge-Kutta stage time.
+// Tests "pressure" and "ptime" add a non-zero pressure p = A5(t) (1 + sin 2y) cos(ax + bz), with grad p != 0 at both
+// boundaries, to the force; they also use unequal grid sizes (not powers of two) and check the computed pressure.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <vector>
+#define private public  // the test reads the pressure (Solver::phi) and shares the thread pool
 #include "ocdns.hpp"
+#undef private
 
 using namespace ocdns;
 
@@ -30,11 +43,12 @@ struct Term {
 
 struct Exact {
   double a, b;
-  std::vector<Term> u, v, w;
-  Exact(double Lx, double Lz) : a(2 * PI / Lx), b(2 * PI / Lz) {
+  std::vector<Term> u, v, w, p;
+  Exact(double Lx, double Lz, bool pressure = false) : a(2 * PI / Lx), b(2 * PI / Lz) {
     u = {{0, 1, 1, true, a, 0}, {2, 2 * b, 2, false, a, 2 * b}, {4, 1, 3, false, 0, 0}};
     v = {{0, -a, 0, false, a, 0}, {1, -b, 0, false, 0, b}};
     w = {{1, 1, 1, true, 0, b}, {2, -a, 2, false, a, 2 * b}, {3, 1, 2, false, 0, 0}};
+    if (pressure) p = {{5, 1, 4, false, a, b}};
   }
   static void T(int f, double t, double& v, double& d) {
     const double e1 = 0.3, e2 = 0.25, e3 = 0.15, e4 = 0.2;
@@ -43,6 +57,7 @@ struct Exact {
       case 1: v = e2 * std::cos(1.5 * t); d = -1.5 * e2 * std::sin(1.5 * t); break;
       case 2: v = e3 * (1 + 0.5 * std::cos(3 * t)); d = -1.5 * e3 * std::sin(3 * t); break;
       case 3: v = e4 * std::sin(t); d = e4 * std::cos(t); break;
+      case 5: v = 0.4 * (1 + 0.5 * std::cos(2 * t)); d = -0.4 * std::sin(2 * t); break;
       default: v = 1; d = 0;
     }
   }
@@ -52,6 +67,7 @@ struct Exact {
       case 0: r[0] = 3 * y * y - 5 * y * y * y + 2 * y * y * y * y; r[1] = 6 * y - 15 * y * y + 8 * y * y * y; r[2] = 6 - 30 * y + 24 * y * y; break;
       case 1: r[0] = 6 * y - 15 * y * y + 8 * y * y * y; r[1] = 6 - 30 * y + 24 * y * y; r[2] = -30 + 48 * y; break;
       case 2: r[0] = std::sin(h * y); r[1] = h * std::cos(h * y); r[2] = -h * h * std::sin(h * y); break;
+      case 4: r[0] = 1 + std::sin(2 * y); r[1] = 2 * std::cos(2 * y); r[2] = -4 * std::sin(2 * y); break;
       default: r[0] = 1.5 * (2 * y - y * y); r[1] = 3 - 3 * y; r[2] = -3;
     }
   }
@@ -78,34 +94,36 @@ struct Exact {
   }
   // component q (0 u, 1 v, 2 w) of the body force
   double force(int q, double nu, double x, double y, double z, double t) const {
-    double U[6], V[6], W[6];
-    eval(u, x, y, z, t, U); eval(v, x, y, z, t, V); eval(w, x, y, z, t, W);
+    double U[6], V[6], W[6], Q[6];
+    eval(u, x, y, z, t, U); eval(v, x, y, z, t, V); eval(w, x, y, z, t, W); eval(p, x, y, z, t, Q);
     const double* c = q == 0 ? U : (q == 1 ? V : W);
-    return c[1] + U[0] * c[2] + V[0] * c[3] + W[0] * c[4] - nu * c[5];
+    return c[1] + U[0] * c[2] + V[0] * c[3] + W[0] * c[4] - nu * c[5] + Q[2 + q];
   }
 };
 
 struct Run {
   std::vector<double> u, v, w;
-  double eu, ev, ew, div;
+  double eu, ev, ew, div, ep = 0;
 };
 
-Run run(int rk, int N, double Re, double dt, double T, int threads) {
+Run run(int rk, int nx, int ny, int nz, double Re, double dt, double T, int threads, bool pressure, double stretch) {
   Params p;
-  p.Re = Re; p.Lx = 4; p.Lz = 2; p.Nx = p.Ny = p.Nz = N; p.stretch = 1.5; p.amp = 0; p.rk = rk; p.threads = threads;
+  p.Re = Re; p.Lx = 4; p.Lz = 2; p.Nx = nx; p.Ny = ny; p.Nz = nz; p.stretch = stretch; p.amp = 0; p.rk = rk; p.threads = threads;
   Solver s(p);
-  const Exact E(p.Lx, p.Lz);
+  const Exact E(p.Lx, p.Lz, pressure);
   const int Nx = s.Nx, Ny = s.Ny, Nz = s.Nz, n = s.n;
   const double dx = s.dx, dz = s.dz, nu = s.nu;
   auto id = [&](int i, int j, int k) { return size_t(i) + size_t(Nx) * k + size_t(n) * j; };
   s.forcing = [&](double t, real* Hu, real* Hv, real* Hw) {
-    for (int j = 0; j < Ny; ++j)
+    s.pool.run(Ny, [&](int jb, int je) {
+    for (int j = jb; j < je; ++j)
       for (int k = 0; k < Nz; ++k)
         for (int i = 0; i < Nx; ++i) {
           Hu[id(i, j, k)] += real(E.force(0, nu, i * dx, s.yc[j], (k + 0.5) * dz, t));
           Hw[id(i, j, k)] += real(E.force(2, nu, (i + 0.5) * dx, s.yc[j], k * dz, t));
           if (j > 0) Hv[id(i, j, k)] += real(E.force(1, nu, (i + 0.5) * dx, s.yf[j], (k + 0.5) * dz, t));
         }
+    });
   };
   std::vector<double> u0(size_t(n) * Ny), w0(size_t(n) * Ny), v0(size_t(n) * (Ny + 1), 0.0);
   for (int j = 0; j < Ny; ++j)
@@ -130,7 +148,17 @@ Run run(int rk, int N, double Re, double dt, double T, int threads) {
         if (j > 0) r.ev = std::max(r.ev, std::fabs(r.v[I] - E.value(E.v, (i + 0.5) * dx, s.yf[j], (k + 0.5) * dz, s.t)));
       }
   r.div = s.maxDiv();
+  if (pressure)  // phi of the last stage is a first-order approximation of p(t)
+    for (int j = 0; j < Ny; ++j) {
+      const double m = s.planeMean(s.phi, j);  // the exact pressure has zero plane mean
+      for (int k = 0; k < Nz; ++k)
+        for (int i = 0; i < Nx; ++i)
+          r.ep = std::max(r.ep, std::fabs(s.phi[id(i, j, k)] - m - E.value(E.p, (i + 0.5) * dx, s.yc[j], (k + 0.5) * dz, s.t)));
+    }
   return r;
+}
+Run run(int rk, int N, double Re, double dt, double T, int threads) {
+  return run(rk, N, N, N, Re, dt, T, threads, false, 1.5);
 }
 
 double maxDiff(const std::vector<double>& a, const std::vector<double>& b) {
@@ -170,6 +198,33 @@ int main(int argc, char** argv) {
         const double eu = maxDiff(r.u, ref.u), ev = maxDiff(r.v, ref.v), ew = maxDiff(r.w, ref.w);
         const double m = std::max(eu, std::max(ev, ew));
         std::printf("dt = %.4f   %.2e  %.2e  %.2e", dt, eu, ev, ew);
+        if (prev > 0) std::printf("   order %.2f", std::log(prev / m) / std::log(2.0));
+        std::printf("\n");
+        prev = m;
+      }
+    }
+  }
+  if (which == "pressure" || which == "all") {
+    std::printf("-- non-zero pressure, unequal grid, stretch 1.8, rk = 4, Re = 100, dt ~ dx^2, T = 0.48 (max error u, v, w, p)\n");
+    double prev[4] = {0, 0, 0, 0};
+    for (int q : {1, 2, 4}) {
+      const Run r = run(4, 12 * q, 15 * q, 10 * q, 100, 0.032 / (q * q), 0.48, threads, true, 1.8);
+      const double e[4] = {r.eu, r.ev, r.ew, r.ep};
+      std::printf("%2dx%2dx%2d   %.2e  %.2e  %.2e  %.2e   div %.1e", 12 * q, 15 * q, 10 * q, e[0], e[1], e[2], e[3], r.div);
+      if (prev[0] > 0) { std::printf("   orders"); for (int c = 0; c < 4; ++c) std::printf(" %.2f", std::log(prev[c] / e[c]) / std::log(2.0)); }
+      std::printf("\n");
+      std::copy(e, e + 4, prev);
+    }
+  }
+  if (which == "ptime" || which == "all") {
+    for (bool pr : {false, true}) {
+      const Run ref = run(4, 16, 16, 16, ReT, 1.0 / 2560, 1, threads, pr, 1.5);
+      std::printf("-- time refinement %s pressure, rk = 4, Re = %g, 16^3, T = 1: max |u - u_ref|\n", pr ? "with" : "without", ReT);
+      double prev = 0;
+      for (double dt : {0.04, 0.02, 0.01, 0.005, 0.0025}) {
+        const Run r = run(4, 16, 16, 16, ReT, dt, 1, threads, pr, 1.5);
+        const double m = std::max(maxDiff(r.u, ref.u), std::max(maxDiff(r.v, ref.v), maxDiff(r.w, ref.w)));
+        std::printf("dt = %.4f   %.2e", dt, m);
         if (prev > 0) std::printf("   order %.2f", std::log(prev / m) / std::log(2.0));
         std::printf("\n");
         prev = m;
