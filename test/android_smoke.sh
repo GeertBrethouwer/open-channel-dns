@@ -44,10 +44,14 @@ finish
 sleep 4
 for _ in 1 2 3 4 5; do dump && break; sleep 3; done
 "$ADB" exec-out screencap -p > smoke/paused.png
-grep -oE '(text|content-desc)="[^"]+"' smoke/ui.xml | head -40 | tee smoke/text.txt
+grep -oE '(text|content-desc)="[^"]+"' smoke/ui.xml > smoke/text.txt; head -20 smoke/text.txt
 "$ADB" shell pidof "$ID" > /dev/null || { echo "FAIL: the app is not running"; exit 1; }
 "$ADB" logcat -d | grep -E 'FATAL EXCEPTION|Fatal signal|UnsatisfiedLink' && { echo "FAIL: crash"; exit 1; }
-grep -q 'C++' smoke/text.txt || { echo "FAIL: the page does not use the C++ solver"; exit 1; }
-# the time shown after "t" must have advanced
-cmp -s <(grep -oE 'text="[^"]*"' smoke/ui_before.xml) <(grep -oE 'text="[^"]*"' smoke/ui.xml) && { echo "FAIL: nothing changed"; exit 1; }
+# The page cannot fall back to JavaScript in the app, but check that Android really loaded the C++ library.
+"$ADB" logcat -d > smoke/logcat.txt
+grep -m1 -E 'libocdns\.so.*: ok' smoke/logcat.txt || { grep libocdns smoke/logcat.txt; echo "FAIL: libocdns.so was not loaded"; exit 1; }
+# the simulated time follows the node "t "
+t=$(grep -A1 -m1 '^text="t "$' smoke/text.txt | tail -1 | grep -oE '[0-9.]+' || echo 0)
+awk -v t="$t" 'BEGIN { exit !(t > 0) }' || { echo "FAIL: the simulation did not advance (t = $t)"; exit 1; }
+echo "simulated time t = $t"
 echo PASS

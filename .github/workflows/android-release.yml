@@ -8,7 +8,7 @@ on:
   push:
     branches: ["claude/**"]
     tags: ["android-v*"]
-    paths: ["android/**", "native/ocdns.hpp", "src/**", "build.py", ".github/workflows/android-release.yml"]
+    paths: ["android/**", "native/ocdns.hpp", "src/**", "build.py", "test/android_smoke.sh", ".github/workflows/android-release.yml"]
 
 permissions:
   contents: read
