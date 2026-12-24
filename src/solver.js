@@ -187,6 +187,8 @@ class OpenChannelDNS {
     this.Hu1 = new Float64Array(N3); this.Hw1 = new Float64Array(N3); this.Hv1 = new Float64Array(N3v);
     this.du = new Float64Array(N3); this.dw = new Float64Array(N3); this.dv = new Float64Array(N3v);
     this.phi = new Float64Array(N3);
+    this.prs = new Float64Array(N3); // pressure; its old gradient is part of the predictor (as in CaNS)
+    this.gx = 0;                     // mean streamwise pressure gradient -dP/dx, treated the same way
     this.pr = new Float64Array(N3); this.pi = new Float64Array(N3); this.cp = new Float64Array(N3);
 
     // Poisson operators
@@ -468,6 +470,34 @@ class OpenChannelDNS {
     this.tr2 = new Float64Array(n); this.ti2 = new Float64Array(n);
   }
 
+  // Subtract the old pressure gradient (fluctuating and mean) from the terms with weight a_s (du, dv, dw).
+  addPressureGradient() {
+    const { Nx, Ny, Nz, n, im, km, dyf, prs, du, dv, dw, gx } = this;
+    const idx = 1 / this.dx, idz = 1 / this.dz;
+    for (let j = 0; j < Ny; j++) {
+      const oj = n * j;
+      for (let k = 0; k < Nz; k++) {
+        const rk = Nx * k, rkM = Nx * km[k];
+        for (let i = 0; i < Nx; i++) {
+          const I = i + rk + oj;
+          du[I] += gx - (prs[I] - prs[im[i] + rk + oj]) * idx;
+          dw[I] -= (prs[I] - prs[i + rkM + oj]) * idz;
+        }
+      }
+      if (j >= 1) { const ihy = 1 / dyf[j]; for (let m = 0; m < n; m++) dv[oj + m] -= (prs[oj + m] - prs[oj - n + m]) * ihy; }
+    }
+  }
+
+  // p = p + phi - beta nu d2(phi)/dy2; the last term belongs to the implicit wall-normal diffusion.
+  updatePressure(beta) {
+    const { Ny, n, nu, dyc, dyf, prs, phi } = this;
+    for (let j = 0; j < Ny; j++) {
+      const o = n * j, oT = j < Ny - 1 ? o + n : o, oB = j > 0 ? o - n : o;
+      const a = (beta * nu) / (dyc[j] * dyf[j]), c = (beta * nu) / (dyc[j] * dyf[j + 1]);
+      for (let m = 0; m < n; m++) prs[o + m] += phi[o + m] - c * (phi[oT + m] - phi[o + m]) + a * (phi[o + m] - phi[oB + m]);
+    }
+  }
+
   // Make the velocity field discretely divergence-free; adt = alpha*dt.
   project(adt) {
     const { Nx, Ny, Nz, n, u, v, w, ip, kp, dyc, dyf, pr, pi, cp, pa, phi } = this;
@@ -563,7 +593,7 @@ class OpenChannelDNS {
 
   // Constant streamwise mass flux U_b = 1, applied as a uniform mean pressure gradient in x.
   // There is no mean spanwise pressure gradient: the spanwise flow is left free.
-  // Returns -dP/dx of this substage.
+  // Returns the change of -dP/dx needed in this substage.
   fixFlux(adt) {
     const cu = 1 - this.bulk(this.u);
     const u = this.u;
@@ -612,6 +642,7 @@ class OpenChannelDNS {
       const g = this.G[s], z = this.Z[s], a = this.A[s];
       this.computeRHS();
       if (this.forcing) this.forcing(this.t + this.C[s] * dt, this);
+      this.addPressureGradient();
       const { u, v, w, Hu, Hv, Hw, Hu1, Hv1, Hw1, du, dv, dw } = this;
       for (let I = 0; I < u.length; I++) {
         du[I] = dt * (g * Hu[I] + z * Hu1[I] + a * du[I]);
@@ -628,7 +659,9 @@ class OpenChannelDNS {
       // swap H buffers
       this.Hu = Hu1; this.Hu1 = Hu; this.Hv = Hv1; this.Hv1 = Hv; this.Hw = Hw1; this.Hw1 = Hw;
       this.project(a * dt);
-      dp += a * dt * this.fixFlux(a * dt);
+      this.updatePressure(beta);
+      this.gx += this.fixFlux(a * dt);
+      dp += a * dt * this.gx;
     }
     this.dpdx = dp / dt;
     this.t += dt;

@@ -25,7 +25,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
-#define private public  // the test reads the pressure (Solver::phi) and shares the thread pool
+#define private public  // the test reads the pressure (Solver::prs) and shares the thread pool
 #include "ocdns.hpp"
 #undef private
 
@@ -148,12 +148,12 @@ Run run(int rk, int nx, int ny, int nz, double Re, double dt, double T, int thre
         if (j > 0) r.ev = std::max(r.ev, std::fabs(r.v[I] - E.value(E.v, (i + 0.5) * dx, s.yf[j], (k + 0.5) * dz, s.t)));
       }
   r.div = s.maxDiv();
-  if (pressure)  // phi of the last stage is a first-order approximation of p(t)
+  if (pressure)  // computed pressure
     for (int j = 0; j < Ny; ++j) {
-      const double m = s.planeMean(s.phi, j);  // the exact pressure has zero plane mean
+      const double m = s.planeMean(s.prs, j);  // the exact pressure has zero plane mean
       for (int k = 0; k < Nz; ++k)
         for (int i = 0; i < Nx; ++i)
-          r.ep = std::max(r.ep, std::fabs(s.phi[id(i, j, k)] - m - E.value(E.p, (i + 0.5) * dx, s.yc[j], (k + 0.5) * dz, s.t)));
+          r.ep = std::max(r.ep, std::fabs(s.prs[id(i, j, k)] - m - E.value(E.p, (i + 0.5) * dx, s.yc[j], (k + 0.5) * dz, s.t)));
     }
   return r;
 }
@@ -218,7 +218,7 @@ int main(int argc, char** argv) {
   }
   if (which == "ptime" || which == "all") {
     for (bool pr : {false, true}) {
-      const Run ref = run(4, 16, 16, 16, ReT, 1.0 / 2560, 1, threads, pr, 1.5);
+      const Run ref = run(4, 16, 16, 16, ReT, 1.0 / 1280, 1, threads, pr, 1.5);
       std::printf("-- time refinement %s pressure, rk = 4, Re = %g, 16^3, T = 1: max |u - u_ref|\n", pr ? "with" : "without", ReT);
       double prev = 0;
       for (double dt : {0.04, 0.02, 0.01, 0.005, 0.0025}) {

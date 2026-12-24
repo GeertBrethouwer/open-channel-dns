@@ -287,7 +287,7 @@ details.about p { max-width: 65ch; margin: 8px 0 0; }
         <summary>About the numerics</summary>
         <p>Incompressible Navier–Stokes in a box periodic in x and z, with a no-slip wall at y = 0 and a free-slip, rigid-lid surface at y = h (∂u/∂y = ∂w/∂y = 0, v = 0). Lengths are scaled by h and velocities by the bulk velocity U<sub>b</sub>, so ν = 1/Re<sub>b</sub>.</p>
         <p>Second-order central differences on a staggered (MAC) grid, with the convective terms in divergence form. The grid is uniform in x and z and clustered at the wall with a tanh mapping in y; the surface end is left coarse.</p>
-        <p>Time stepping uses a low-storage four-stage, third-order Runge–Kutta scheme (from the SIMSON user guide) for convection and the x–z viscous terms, and Crank–Nicolson for the wall-normal viscous term. At large time steps its time error is several times smaller than that of the three-stage scheme of Wray, and it stays stable up to CFL ≈ 3.8 (Wray: ≈ 3.0). Each stage ends with a projection: the pressure Poisson equation is solved exactly with FFTs in x and z (modified wavenumbers) and a tridiagonal solve in y. After every stage a uniform streamwise pressure gradient restores U<sub>b</sub> = 1, so the mass flux stays constant. There is no mean spanwise pressure gradient; the initial field has no mean spanwise flow, and any mean spanwise flow that develops in a small box is left free and averages out over long times. Δt follows the CFL number you set.</p>
+        <p>Time stepping uses a low-storage four-stage, third-order Runge–Kutta scheme (from the SIMSON user guide) for convection and the x–z viscous terms, and Crank–Nicolson for the wall-normal viscous term. At large time steps its time error is several times smaller than that of the three-stage scheme of Wray, and it stays stable up to CFL ≈ 3.8 (Wray: ≈ 3.0). Each stage predicts the velocity with the old pressure gradient and ends with a projection that corrects velocity and pressure, which makes the velocity second order in time: the Poisson equation for the pressure correction is solved exactly with FFTs in x and z (modified wavenumbers) and a tridiagonal solve in y. After every stage a uniform streamwise pressure gradient restores U<sub>b</sub> = 1, so the mass flux stays constant. There is no mean spanwise pressure gradient; the initial field has no mean spanwise flow, and any mean spanwise flow that develops in a small box is left free and averages out over long times. Δt follows the CFL number you set.</p>
         <p>The initial field is a mean profile plus a few divergence-free large-scale modes (streamwise and spanwise wavelengths of the box size and its halves and thirds) with a little noise. Re<sub>τ</sub> is taken from the mean wall shear. The Reynolds-stress plot also shows the total shear stress, the viscous stress dU⁺/dy⁺ plus −u′v′⁺. With the constant mass flux the mean momentum balance makes it linear once the statistics have converged: 1 at the wall and 0 at the free surface, 1 − y⁺/Re<sub>τ</sub>. The default case (Re<sub>b</sub> = 3200, Re<sub>τ</sub> ≈ 200, a 4h × 2h box on a 64 × 64 × 64 grid) has Δx⁺ ≈ 13 and Δz⁺ ≈ 6, which is coarse for a second-order scheme, so treat the statistics as indicative.</p>
       </details>
     </section>
@@ -484,6 +484,8 @@ class OpenChannelDNS {
     this.Hu1 = new Float64Array(N3); this.Hw1 = new Float64Array(N3); this.Hv1 = new Float64Array(N3v);
     this.du = new Float64Array(N3); this.dw = new Float64Array(N3); this.dv = new Float64Array(N3v);
     this.phi = new Float64Array(N3);
+    this.prs = new Float64Array(N3); // pressure; its old gradient is part of the predictor (as in CaNS)
+    this.gx = 0;                     // mean streamwise pressure gradient -dP/dx, treated the same way
     this.pr = new Float64Array(N3); this.pi = new Float64Array(N3); this.cp = new Float64Array(N3);
 
     // Poisson operators
@@ -765,6 +767,34 @@ class OpenChannelDNS {
     this.tr2 = new Float64Array(n); this.ti2 = new Float64Array(n);
   }
 
+  // Subtract the old pressure gradient (fluctuating and mean) from the terms with weight a_s (du, dv, dw).
+  addPressureGradient() {
+    const { Nx, Ny, Nz, n, im, km, dyf, prs, du, dv, dw, gx } = this;
+    const idx = 1 / this.dx, idz = 1 / this.dz;
+    for (let j = 0; j < Ny; j++) {
+      const oj = n * j;
+      for (let k = 0; k < Nz; k++) {
+        const rk = Nx * k, rkM = Nx * km[k];
+        for (let i = 0; i < Nx; i++) {
+          const I = i + rk + oj;
+          du[I] += gx - (prs[I] - prs[im[i] + rk + oj]) * idx;
+          dw[I] -= (prs[I] - prs[i + rkM + oj]) * idz;
+        }
+      }
+      if (j >= 1) { const ihy = 1 / dyf[j]; for (let m = 0; m < n; m++) dv[oj + m] -= (prs[oj + m] - prs[oj - n + m]) * ihy; }
+    }
+  }
+
+  // p = p + phi - beta nu d2(phi)/dy2; the last term belongs to the implicit wall-normal diffusion.
+  updatePressure(beta) {
+    const { Ny, n, nu, dyc, dyf, prs, phi } = this;
+    for (let j = 0; j < Ny; j++) {
+      const o = n * j, oT = j < Ny - 1 ? o + n : o, oB = j > 0 ? o - n : o;
+      const a = (beta * nu) / (dyc[j] * dyf[j]), c = (beta * nu) / (dyc[j] * dyf[j + 1]);
+      for (let m = 0; m < n; m++) prs[o + m] += phi[o + m] - c * (phi[oT + m] - phi[o + m]) + a * (phi[o + m] - phi[oB + m]);
+    }
+  }
+
   // Make the velocity field discretely divergence-free; adt = alpha*dt.
   project(adt) {
     const { Nx, Ny, Nz, n, u, v, w, ip, kp, dyc, dyf, pr, pi, cp, pa, phi } = this;
@@ -860,7 +890,7 @@ class OpenChannelDNS {
 
   // Constant streamwise mass flux U_b = 1, applied as a uniform mean pressure gradient in x.
   // There is no mean spanwise pressure gradient: the spanwise flow is left free.
-  // Returns -dP/dx of this substage.
+  // Returns the change of -dP/dx needed in this substage.
   fixFlux(adt) {
     const cu = 1 - this.bulk(this.u);
     const u = this.u;
@@ -909,6 +939,7 @@ class OpenChannelDNS {
       const g = this.G[s], z = this.Z[s], a = this.A[s];
       this.computeRHS();
       if (this.forcing) this.forcing(this.t + this.C[s] * dt, this);
+      this.addPressureGradient();
       const { u, v, w, Hu, Hv, Hw, Hu1, Hv1, Hw1, du, dv, dw } = this;
       for (let I = 0; I < u.length; I++) {
         du[I] = dt * (g * Hu[I] + z * Hu1[I] + a * du[I]);
@@ -925,7 +956,9 @@ class OpenChannelDNS {
       // swap H buffers
       this.Hu = Hu1; this.Hu1 = Hu; this.Hv = Hv1; this.Hv1 = Hv; this.Hw = Hw1; this.Hw1 = Hw;
       this.project(a * dt);
-      dp += a * dt * this.fixFlux(a * dt);
+      this.updatePressure(beta);
+      this.gx += this.fixFlux(a * dt);
+      dp += a * dt * this.gx;
     }
     this.dpdx = dp / dt;
     this.t += dt;
