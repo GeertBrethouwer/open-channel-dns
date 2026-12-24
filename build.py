@@ -12,9 +12,11 @@ Outputs:
 Usage:  python3 build.py
 """
 import pathlib
+import re
 
 ROOT = pathlib.Path(__file__).resolve().parent
 SOLVER_TAG = "/*__SOLVER__*/"
+VERSION_TAG = "__VERSION__"  # filled with versionName of the Android app
 EXPORT_LINE = 'if (typeof module !== "undefined") module.exports = { OpenChannelDNS, FFT1 };'
 
 # Head and base styles for the standalone page (what the artifact host would otherwise provide).
@@ -33,11 +35,19 @@ img { max-width: 100%; }
 """
 
 
+def version() -> str:
+    gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
+    return re.search(r'versionName = "([^"]+)"', gradle).group(1)
+
+
 def page_body() -> str:
     app = (ROOT / "src/app.html").read_text(encoding="utf-8")
     solver = (ROOT / "src/solver.js").read_text(encoding="utf-8").replace(EXPORT_LINE, "")
     if SOLVER_TAG not in app:
         raise SystemExit("src/app.html has no " + SOLVER_TAG + " placeholder")
+    if VERSION_TAG not in app:
+        raise SystemExit("src/app.html has no " + VERSION_TAG + " placeholder")
+    app = app.replace(VERSION_TAG, version())
     if "</script" in solver:
         raise SystemExit("src/solver.js must not contain '</script'")
     # Drop head-only tags kept in app.html for local testing; each build adds its own.

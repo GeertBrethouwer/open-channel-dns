@@ -49,6 +49,8 @@ Both solvers implement the same algorithm and start from the same random field. 
 
 ## Building
 
+The page shows the version number `versionName` from `android/app/build.gradle.kts`; run `build.py` after changing it.
+
 ```bash
 python3 build.py
 ```
@@ -178,7 +180,7 @@ Grids are N_x × N_y; the oblique waves use N_z = N_x.
 - The growth rate needs a fine grid because it is a small difference of large terms.
 - Linear stability limits for pure convection: CFL 1.73 with three stages and 2.83 with four. The runs agree: three
   stages are stable at 1.5 and blow up at 2.3, four are stable at 2.5 and blow up at 3.7. The default 2.5 is inside the
-  limit. Turbulent flow tolerates somewhat more (see above).
+  limit, and the setup form accepts at most 2.8. Turbulent flow tolerates somewhat more (see above).
 - Single precision agrees with double at practical time steps (growth rate within 0.5 % at CFL 1.2 and 2.5), but the
   Blasius growth rate scatters by up to about 13 % for CFL below 0.6, where the increments approach the rounding error of
   the velocity (wave amplitude 10⁻³). Use `-DOCDNS_DOUBLE` for such runs.
