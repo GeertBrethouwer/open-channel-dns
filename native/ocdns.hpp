@@ -4,8 +4,8 @@
 // Second-order finite differences on a staggered (MAC) grid, stretched in y.
 // Low-storage third-order Runge-Kutta for convection and x/z diffusion (four stages
 // after the SIMSON user guide by default, Params::rk = 3 for Wray's three stages),
-// Crank-Nicolson for wall-normal diffusion, fractional-step projection at every stage with an
-// FFT (x, z) + tridiagonal (y) Poisson solver. Constant streamwise mass flux
+// Crank-Nicolson for wall-normal diffusion, pressure-correction projection at every stage (the old
+// pressure gradient is in the predictor, as in CaNS) with an FFT (x, z) + tridiagonal (y) Poisson solver. Constant streamwise mass flux
 // (U_b = 1); no mean spanwise pressure gradient. Units: h = 1, U_b = 1, nu = 1/Re_b.
 //
 // Precision: fields and arithmetic in `real` (float by default, double when
@@ -310,7 +310,7 @@ class Solver {
     Hu.assign(N3, 0); Hw.assign(N3, 0); Hv.assign(N3v, 0);
     Hu1.assign(N3, 0); Hw1.assign(N3, 0); Hv1.assign(N3v, 0);
     du.assign(N3, 0); dw.assign(N3, 0); dv.assign(N3v, 0);
-    phi.assign(N3, 0); pr.assign(N3, 0); pim.assign(N3, 0);
+    prs.assign(N3, 0); phi.assign(N3, 0); pr.assign(N3, 0); pim.assign(N3, 0);
 
     // Poisson: modified wavenumbers, y-operator and its factorisation per (kx, kz)
     std::vector<double> K2(n);
@@ -381,7 +381,7 @@ class Solver {
       const real g = real(G[s]), z = real(Z[s]), a = real(A[s]), rdt = real(DT);
       computeRHS();
       if (forcing) forcing(t + C[s] * DT, Hu.data(), Hv.data(), Hw.data());
-      const size_t N3 = u.size(), nv = size_t(n) * Ny;
+      addPressureGradient();
       pool.run(int(Ny), [&](int b, int e) {
         for (size_t I = size_t(b) * n; I < size_t(e) * n; ++I) {
           du[I] = rdt * (g * Hu[I] + z * Hu1[I] + a * du[I]);
@@ -391,7 +391,6 @@ class Solver {
           for (size_t I = size_t(j) * n; I < size_t(j + 1) * n; ++I)
             dv[I] = rdt * (g * Hv[I] + z * Hv1[I] + a * dv[I]);
       });
-      (void)N3; (void)nv;
       const double beta = 0.5 * A[s] * DT;
       solveImplicitUW(du, beta);
       solveImplicitUW(dw, beta);
@@ -403,7 +402,9 @@ class Solver {
       });
       std::swap(Hu, Hu1); std::swap(Hv, Hv1); std::swap(Hw, Hw1);
       project(A[s] * DT);
-      dp += A[s] * DT * fixFlux(A[s] * DT);
+      updatePressure(beta);
+      gx += fixFlux(A[s] * DT);
+      dp += A[s] * DT * gx;
     }
     dpdx = dp / DT;
     t += DT;
@@ -422,6 +423,7 @@ class Solver {
     fixFlux(1);
     std::fill(Hu1.begin(), Hu1.end(), real(0)); std::fill(Hv1.begin(), Hv1.end(), real(0));
     std::fill(Hw1.begin(), Hw1.end(), real(0));
+    std::fill(prs.begin(), prs.end(), real(0)); gx = 0;
     t = t0; dt = 0; nstep = 0;
   }
   void getState(std::vector<double>& u0, std::vector<double>& v0, std::vector<double>& w0) const {
@@ -579,8 +581,9 @@ class Solver {
   Pool pool;
   FFT1 fx, fz;
   std::vector<int> ip, im, kp, km, mir;
-  std::vector<real> u, v, w, Hu, Hv, Hw, Hu1, Hv1, Hw1, du, dv, dw, phi, pr, pim, cp, pinv;
+  std::vector<real> u, v, w, Hu, Hv, Hw, Hu1, Hv1, Hw1, du, dv, dw, prs, phi, pr, pim, cp, pinv;
   std::vector<double> pa, pc;
+  double gx = 0;  // mean streamwise pressure gradient -dP/dx, part of the predictor like prs
   double dtVisc = 1;
   std::vector<double> planeSum, planeMax;
   double stT = 0, stT0 = 0, stTw = 0;
@@ -832,6 +835,41 @@ class Solver {
     fftAxis(re, im_, sign, fz, Nx, Nx, 1, s.b1, s.b2, s.b3, s.b4);   // along z
   }
 
+  // ------------------------------------------------------------ pressure
+  // Subtract the old pressure gradient (fluctuating and mean) from the terms with weight a_s (du, dv, dw).
+  void addPressureGradient() {
+    const real idx_ = real(1 / dx), idz_ = real(1 / dz), g = real(gx);
+    pool.run(Ny, [&](int jb, int je) {
+      for (int j = jb; j < je; ++j) {
+        const size_t oj = size_t(n) * j;
+        for (int k = 0; k < Nz; ++k) {
+          const size_t rk = size_t(Nx) * k, rkM = size_t(Nx) * km[k];
+          for (int i = 0; i < Nx; ++i) {
+            const size_t I = i + rk + oj;
+            du[I] += g - (prs[I] - prs[im[i] + rk + oj]) * idx_;
+            dw[I] -= (prs[I] - prs[i + rkM + oj]) * idz_;
+          }
+        }
+        if (j >= 1) {
+          const real ihy = real(1 / dyf[j]);
+          for (int m = 0; m < n; ++m) dv[oj + m] -= (prs[oj + m] - prs[oj - n + m]) * ihy;
+        }
+      }
+    });
+  }
+
+  // p = p + phi - beta nu d2(phi)/dy2; the last term belongs to the implicit wall-normal diffusion.
+  void updatePressure(double beta) {
+    pool.run(Ny, [&](int jb, int je) {
+      for (int j = jb; j < je; ++j) {
+        const size_t o = size_t(n) * j, oT = j < Ny - 1 ? o + n : o, oB = j > 0 ? o - n : o;
+        const real a = real(beta * nu * pa[j]), c = real(beta * nu * pc[j]);
+        for (int m = 0; m < n; ++m)
+          prs[o + m] += phi[o + m] - c * (phi[oT + m] - phi[o + m]) + a * (phi[o + m] - phi[oB + m]);
+      }
+    });
+  }
+
   // ------------------------------------------------------------ projection
   void project(double adt) {
     const real idx_ = real(1 / dx), idz_ = real(1 / dz), sc = real(1 / adt);
@@ -935,7 +973,7 @@ class Solver {
   }
 
   // Constant streamwise mass flux U_b = 1 (uniform mean pressure gradient in x).
-  // No mean spanwise pressure gradient. Returns -dP/dx of this substage.
+  // No mean spanwise pressure gradient. Returns the change of -dP/dx needed in this substage.
   double fixFlux(double adt) {
     pool.run(Ny, [&](int jb, int je) {
       for (int j = jb; j < je; ++j) planeSum[j] = planeMean(u, j) * dyc[j];
