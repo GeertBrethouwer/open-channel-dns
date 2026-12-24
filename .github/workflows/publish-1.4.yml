@@ -1,0 +1,26 @@
+# One-off: publishes the signed APK of an earlier "Android release" run, after checking version and signature.
+name: Publish Android 1.4
+on:
+  push:
+    branches: ["claude/publish-1.4"]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          gh run download 51597397866 -n OpenChannelDNS-release -D apk
+          APK=apk/OpenChannelDNS-1.4.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging "$APK" | head -1 | grep "versionCode='5' versionName='1.4'"
+          "$BT/apksigner" verify --print-certs "$APK" | grep 400906141a4a2f8c1f0c106723fd9d910863f2ee361a4f9e8d7cad75f28321f8
+          sha256sum "$APK"
+          gh release create android-v1.4 "$APK" --target 92ae8377101423689d403ce16181c70aae7aa48c --title "Android app 1.4" --notes-file .github/release-notes-1.4.md --latest
