@@ -178,6 +178,7 @@ Error of ω_i, error of c, and rms error of the whole wave (C++ in double precis
 | laminar, oblique | −0.08155, 0.4145 | −2.4 %, −2.6 %, 0.17 | −0.6 %, −0.7 %, 0.042 | −0.1 %, −0.2 %, 0.010 | 4.01, 4.00 |
 | Blasius, 2D (growing) | +0.00998, 0.4387 | −40 %, −3.3 %, 0.44 | −10 %, −0.8 %, 0.11 | −3 %, −0.2 %, 0.029 | 3.84, 3.96 |
 | Blasius, oblique | −0.00334, 0.4498 | +92 %, −3.2 %, 0.44 | +23 %, −0.8 %, 0.11 | +6 %, −0.2 %, 0.029 | 3.86, 3.97 |
+| Blasius, oblique (growing, Re_b 6530) | +0.00865, 0.4387 | −36 %, −3.2 %, 0.37 | −9 %, −0.8 %, 0.096 | −2 %, −0.2 %, 0.024 | 3.86, 3.97 |
 
 Grids are N_x × N_y; the oblique waves use N_z = N_x.
 
@@ -189,7 +190,8 @@ Grids are N_x × N_y; the oblique waves use N_z = N_x.
   stages are stable at 1.5 and blow up at 2.3, four are stable at 2.5 and blow up at 3.7. The default 2.5 is inside the
   limit, and the setup form accepts at most 2.8. Turbulent flow tolerates somewhat more (see above).
 - Single precision agrees with double at practical time steps (growth rate within 0.5 % at CFL 1.2 and 2.5), but the
-  Blasius growth rate scatters by up to about 13 % for CFL between 0.08 and 0.6 (41 % at CFL 0.06 in the grid refinement), where the increments approach the rounding error of
+  Blasius growth rate scatters by up to about 13 % for CFL between 0.08 and 0.6
+  (41 % at CFL 0.06 in the grid refinement), where the increments approach the rounding error of
   the velocity (wave amplitude 10⁻³). Use `-DOCDNS_DOUBLE` for such runs.
 
 ## Android app

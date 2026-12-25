@@ -7,7 +7,8 @@
 // growth rate w_i and phase speed c from the Fourier amplitude of the wave, and the rms difference between
 // the computed and the exact wave at the end, relative to the exact wave.
 // Exit status 1 if a limit is exceeded (lines "FAIL"): on 64x128 the errors of w_i, c and the wave (single
-// precision: only for CFL > 1), and in double precision the ratio of the wave errors in the grid refinement. Runs above the stability limit are expected to blow up.
+// precision: only for CFL > 1), and in double precision the ratio of the wave errors in the grid
+// refinement. Runs above the stability limit are expected to blow up.
 #include <algorithm>
 #include <complex>
 #include <cstdio>
