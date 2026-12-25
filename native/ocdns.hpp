@@ -17,9 +17,12 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace ocdns {
@@ -430,9 +433,22 @@ class Solver {
     u0.assign(u.begin(), u.end()); v0.assign(v.begin(), v.end()); w0.assign(w.begin(), w.end());
   }
 
-  bool finite() const { return std::isfinite(u[0]) && std::isfinite(v[n]) && std::isfinite(w[0]); }
+  // true if no value of u, v, w is NaN or Inf. Tests the exponent bits in integers, which the compiler can vectorise.
+  bool finite() const { return allFinite(u) && allFinite(v) && allFinite(w); }
 
   // ------------------------------------------------------------ diagnostics
+  static bool allFinite(const std::vector<real>& a) {
+    using Bits = std::conditional_t<sizeof(real) == 4, uint32_t, uint64_t>;
+    const real inf = std::numeric_limits<real>::infinity();
+    Bits ex, bad = 0;  // ex: exponent bits, all set for NaN and Inf only
+    std::memcpy(&ex, &inf, sizeof ex);
+    for (const real& x : a) {
+      Bits b;
+      std::memcpy(&b, &x, sizeof b);
+      bad |= Bits((b & ex) == ex);
+    }
+    return !bad;
+  }
   double planeMean(const std::vector<real>& a, int j) const {
     double s = 0;
     const size_t o = size_t(n) * j;
@@ -448,6 +464,7 @@ class Solver {
   double wb() const { return bulk(w); }
   double wallShear() const { return nu * planeMean(u, 0) / yc[0]; }
   double reTau() const { return std::sqrt(std::max(wallShear(), 0.0)) / nu; }
+  // largest |div u|; infinity if it is NaN or Inf anywhere (std::max alone skips a NaN)
   double maxDiv() const {
     double mx = 0;
     for (int j = 0; j < Ny; ++j)
@@ -456,6 +473,7 @@ class Solver {
           const size_t I = idx(i, j, k);
           const double d = (u[idx(ip[i], j, k)] - u[I]) / dx + (v[I + n] - v[I]) / dyc[j] +
                            (w[idx(i, j, kp[k])] - w[I]) / dz;
+          if (!std::isfinite(d)) return std::numeric_limits<double>::infinity();
           mx = std::max(mx, std::fabs(d));
         }
     return mx;

@@ -89,6 +89,10 @@ node test/mms.js all
 
 (Without Node.js: `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc src/solver.js test/mms.js -- all`.)
 
+The MMS and TS programs check their results: orders of accuracy, errors on the finest grid, divergence and finite values. A line
+`FAIL` names each limit that is exceeded, the last line is `PASS` or `FAIL`, and the exit status is 1 after a failure. In
+single precision (C++) the limits are wider and orders in time are not checked, because rounding errors dominate there.
+
 Results (Re = 100 for the grid refinement, Re = 1000 for the time refinement; largest error of u, v, w):
 
 | N³ (dt = 10⁻³, t = 0.5) | 8 | 16 | 32 | 64 |
@@ -121,9 +125,11 @@ Largest errors, C++ in double precision:
 
 | grid | u | v | w | p |
 |---|---|---|---|---|
-| 24 × 30 × 20 | 1.2e-1 | 9.0e-3 | 3.7e-2 | 8.7e-3 |
-| 48 × 60 × 40 | 2.8e-2 | 2.5e-3 | 8.2e-3 | 2.2e-3 |
-| order | 2.16 | 1.88 | 2.18 | 1.95 |
+| 24 × 30 × 20 | 1.2e-1 | 9.0e-3 | 3.7e-2 | 8.8e-3 |
+| 48 × 60 × 40 | 2.8e-2 | 2.5e-3 | 8.2e-3 | 2.3e-3 |
+| order | 2.16 | 1.88 | 2.18 | 1.96 |
+
+The pressure is known up to one constant, so only its volume mean is removed before the comparison.
 
 `ocdns_mms ptime` repeats the time refinement with this pressure (Re = 1000, 16³, four stages, largest error of u, v, w):
 
@@ -136,7 +142,7 @@ The order is 2.0 (1.0 in version 1.3), and at dt = 0.04 the error is 50 times sm
 
 ### Single terms
 
-`native/ops_main.cpp` checks two parts that the full solutions hardly test: the explicit right-hand side (convection
+`native/ops_main.cpp` checks that a NaN or Inf at a single point is found (`finite()`, `maxDiv()`), and two parts that the full solutions hardly test: the explicit right-hand side (convection
 and x–z diffusion) for a smooth field of order one, and the Crank–Nicolson step for pure wall-normal diffusion. Both are
 second order (Hu, Hv, Hw: 2.00, 2.00, 1.99 between 64³ and 128³; diffusion: 2.00 in time). As a check of the tests
 themselves, five errors were put into copies of the solver (Crank–Nicolson weight, wall ghost value, grid spacing in the v

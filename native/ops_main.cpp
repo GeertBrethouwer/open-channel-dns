@@ -2,6 +2,7 @@
 //   c++ -O3 -std=c++17 -DOCDNS_DOUBLE native/ops_main.cpp -o build/ocdns_ops && ./build/ocdns_ops
 // 1. Explicit right-hand side (convection, x-z diffusion) of a smooth field against the exact derivatives: order 2.
 // 2. Crank-Nicolson: decay of w = sin(pi y/2) alone (no convection, no pressure): order 2 in time.
+// 3. A NaN or Inf at one point of u, v or w must be found by finite() and maxDiv().
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -72,6 +74,23 @@ int main() {
       if (pe > 0) { const double o = std::log2(pe / e); std::printf("  order %.2f", o); if (dt < 0.006 && o < 1.8) ok = false; }
       std::printf("\n"); pe = e;
     }
+  }
+  std::printf("-- NaN or Inf at one point: finite(), maxDiv()\n");
+  {
+    Params p; p.Nx = p.Ny = p.Nz = 16; p.threads = 1;
+    Solver s(p);
+    bool good = s.finite() && s.maxDiv() < 1e-3;
+    for (std::vector<real>* f : {&s.u, &s.v, &s.w})
+      for (real bad : {std::numeric_limits<real>::quiet_NaN(), std::numeric_limits<real>::infinity(), -std::numeric_limits<real>::infinity()}) {
+        real& x = (*f)[s.idx(5, 9, 7)];
+        const real old = x;
+        x = bad;
+        good = good && !s.finite() && std::isinf(s.maxDiv());
+        x = old;
+      }
+    good = good && s.finite() && s.maxDiv() < 1e-3;
+    std::printf("%s\n", good ? "found" : "NOT FOUND");
+    ok = ok && good;
   }
   std::printf("%s\n", ok ? "PASS" : "FAIL");
   return ok ? 0 : 1;

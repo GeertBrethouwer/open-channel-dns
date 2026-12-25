@@ -6,6 +6,8 @@
 // A small wave is added to the base flow and advanced with the full nonlinear solver. Reported:
 // growth rate w_i and phase speed c from the Fourier amplitude of the wave, and the rms difference between
 // the computed and the exact wave at the end, relative to the exact wave.
+// Exit status 1 if a limit is exceeded (lines "FAIL"): on 64x128 the errors of w_i and c, and in double precision the
+// ratio of the wave errors in the grid refinement. Runs above the stability limit are expected to blow up.
 #include <algorithm>
 #include <complex>
 #include <cstdio>
@@ -50,7 +52,7 @@ std::vector<Mode> load(const std::string& path) {
   return out;
 }
 
-struct Result { double wi, c, err, div, cfl; };
+struct Result { double wi, c, err, div, cfl, cfl0; };  // cfl: largest, cfl0: first step
 
 Result run(const Mode& m, int Nx, int Ny, int Nz, double dt, double T, double eps, int rk, int threads) {
   Params p;
@@ -112,6 +114,7 @@ Result run(const Mode& m, int Nx, int Ny, int Nz, double dt, double T, double ep
   for (long q = 1; q <= nst; ++q) {
     s.step(dt);
     r.cfl = std::max(r.cfl, s.cmax * dt);
+    if (q == 1) r.cfl0 = s.cmax * dt;
     if (q % std::max(1L, std::lround(T / 40 / dt)) == 0 || q == nst) { const cplx A = amplitude(); phase += std::arg(A / last); last = A; }
   }
   r.wi = std::log(std::abs(last / A0)) / s.t;
@@ -137,6 +140,19 @@ void row(const char* head, const Mode& m, const Result& r, double& prev) {
   prev = r.err;
 }
 
+int failed = 0;
+void check(bool ok, const char* what) {
+  if (!ok) { std::printf("FAIL: %s\n", what); ++failed; }
+}
+constexpr bool DBL = sizeof(real) == 8;
+// run on 64x128: single precision scatters at small time steps (README.md)
+void checkFine(const Mode& m, const Result& r) {
+  check(std::fabs(r.wi - m.wi) < (DBL ? 4e-4 : 2.5e-3), "growth rate");
+  check(std::fabs(r.c * m.a / m.wr - 1) < (DBL ? 0.004 : 0.02), "phase speed");
+  check(r.err < (DBL ? 0.035 : 0.25), "wave error");
+  check(r.div < (DBL ? 1e-11 : 1e-4), "divergence");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -145,10 +161,10 @@ int main(int argc, char** argv) {
   const auto modes = load(argc > 4 ? argv[4] : "test/ts_modes.txt");
   if (modes.empty()) { std::printf("no modes file\n"); return 1; }
   const std::string only = argc > 3 ? argv[3] : "all";
-  const bool dbl = sizeof(real) == 8;
-  const double eps = dbl ? 1e-6 : 1e-3, T = 15;
-  std::printf("precision: %s, wave amplitude %.0e, T = %g, stretch 1.8\n", dbl ? "double" : "single (float)", eps, T);
+  const double eps = DBL ? 1e-6 : 1e-3, T = 15;
+  std::printf("precision: %s, wave amplitude %.0e, T = %g, stretch 1.8\n", DBL ? "double" : "single (float)", eps, T);
   char h[80];
+  int runs = 0;
   for (const Mode& m : modes) {
     if (only != "all" && only != m.name) continue;
     std::printf("== %s: Re_b %.1f, a %.4f, b %.4f; theory w_i %+.5f, c %.5f\n", m.name.c_str(), m.Re, m.a, m.b, m.wi, m.wr / m.a);
@@ -158,7 +174,12 @@ int main(int argc, char** argv) {
       for (int N : {16, 32, 64}) {
         const double dt = 0.04 * 256 / (N * N);
         std::snprintf(h, sizeof h, "%3dx%3dx%2d dt %.5f ", N, 2 * N, m.b > 0 ? N : 1, dt);
-        row(h, m, run(m, N, 2 * N, N, dt, T, eps, 4, threads), prev);
+        const Result r = run(m, N, 2 * N, N, dt, T, eps, 4, threads);
+        const double before = prev;
+        row(h, m, r, prev);
+        if (DBL && N > 16) check(before / r.err > 3.7, "order in space");
+        if (N == 64) checkFine(m, r);
+        ++runs;
       }
     }
     if (which != "space" && m.b == 0) {
@@ -167,10 +188,17 @@ int main(int argc, char** argv) {
         double prev = 0;
         for (double dt : {0.15, 0.1, 0.05, 0.025, 0.0125, 0.00625, 0.003125}) {
           std::snprintf(h, sizeof h, "dt %.6f ", dt);
-          row(h, m, run(m, 64, 128, 1, dt, T, eps, rk, threads), prev);
+          const Result r = run(m, 64, 128, 1, dt, T, eps, rk, threads);
+          row(h, m, r, prev);
+          if (r.cfl0 < (rk == 3 ? 1.73 : 2.83)) checkFine(m, r);
+          else std::printf("   (CFL %.2f in the first step: above the stability limit)\n", r.cfl0);
+          if (!std::isfinite(prev)) prev = 0;
+          ++runs;
         }
       }
     }
   }
-  return 0;
+  check(runs > 0, "no run for these arguments");
+  std::printf("%s\n", failed ? "FAIL" : "PASS");
+  return failed ? 1 : 0;
 }

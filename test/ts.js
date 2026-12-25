@@ -2,6 +2,7 @@
 /*
  * Tollmien-Schlichting wave test of src/solver.js; the same test as native/ts_main.cpp (two-dimensional waves).
  *   node test/ts.js [mode name]
+ * Fails (exit status 1) if the wave error on 64x128 or the order in space is off.
  * Reference waves: test/ts_modes.txt, written by test/ts_modes.py.
  */
 const fs = require("fs"), path = require("path");
@@ -65,12 +66,19 @@ function run(m, Nx, Ny, dt, T, eps) {
   return Math.sqrt(e2 / n2);
 }
 
+let failed = 0, runs = 0;
+const check = (ok, what) => { if (!ok) { console.log("FAIL: " + what); failed++; } };   // ok is false for NaN
 for (const m of modes) {
   if (m.b > 0 || (process.argv[2] && process.argv[2] !== m.name)) continue;
   let prev = 0;
   for (const N of [16, 32, 64]) {
     const dt = 0.04 * 256 / (N * N), e = run(m, N, 2 * N, dt, 15, 1e-6);
     console.log(`${m.name}  ${N}x${2 * N}  dt ${dt.toFixed(5)}  wave error ${e.toExponential(2)}` + (prev ? `  ratio ${(prev / e).toFixed(2)}` : ""));
-    prev = e;
+    if (prev) check(prev / e > 3.7, "order in space");
+    if (N === 64) check(e < 0.035, "wave error");
+    prev = e; runs++;
   }
 }
+check(runs > 0, "no two-dimensional wave of this name");
+console.log(failed ? "FAIL" : "PASS");
+if (failed) process.exitCode = 1;

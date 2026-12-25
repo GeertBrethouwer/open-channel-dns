@@ -8,7 +8,7 @@ Base flows:
   laminar  U = 1.5 (2y - y^2). The modes are those of plane Poiseuille flow with v odd about the
            centreline. The famous unstable TS mode has v even, so it cannot exist here: all waves decay.
   blasius  Blasius profile, displacement thickness 0.15, bulk velocity 1, held steady by the body
-           force -nu U''. Its TS wave grows.
+           force -nu U''. Its TS wave grows; blasius-oblique-growing is an oblique wave that grows.
 Writes test/ts_modes.txt: Chebyshev coefficients of U, U'' and u, v, w (argument 2y - 1).
 """
 import os
@@ -84,7 +84,7 @@ def main():
             w, q = solve_os(y, D, U, dU, ddU, 1 / Re, a, b, "slip", pick(ws))
             res.append(w)
         c = [coef(x, f) for f in (U, ddU, *q)]
-        print("%-16s Re %8.2f a %.4f b %.4f  w = %.8f %+.8fi  c = %.6f  (change N 90 -> 120: %.0e); least stable w_i %+.5f"
+        print("%-23s Re %8.2f a %.4f b %.4f  w = %.8f %+.8fi  c = %.6f  (change N 90 -> 120: %.0e); least stable w_i %+.5f"
               % (name, Re, a, b, w.real, w.imag, w.real / a, abs(res[1] - res[0]), ws[0].imag))
         out.append("%s %d %.12f %.15g %.15g %.15g %.15g" % (name, len(x), Re, a, b, w.real, w.imag))
         for j in range(len(x)):
@@ -99,6 +99,9 @@ def main():
     a = 0.308 / 0.15; Re = 998 / (0.15 * Uinf)
     case("blasius-2d", "blasius", Re, a, 0.0, lambda ws: ws[0])
     case("blasius-oblique", "blasius", Re, a, a / 2, lambda ws: ws[0])
+    # the growing 2D wave turned by 30 degrees (Squire): same wavenumber and a Re, so w_i is cos(30) times that of blasius-2d
+    c30 = np.cos(np.pi / 6)
+    case("blasius-oblique-growing", "blasius", Re / c30, a * c30, a / 2, lambda ws: ws[0])
     open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ts_modes.txt"), "w").write("\n".join(out) + "\n")
 
 

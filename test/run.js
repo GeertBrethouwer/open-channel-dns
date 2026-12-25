@@ -9,6 +9,6 @@ let t0 = Date.now(), last = 0;
 while (s.t < T) {
   s.step();
   if (s.t - last > T/15) { last = s.t; console.log(`t=${s.t.toFixed(1)} dt=${s.dt.toFixed(4)} Re_tau=${s.reTau().toFixed(1)} tke=${s.tke().toFixed(5)} div=${s.maxDiv().toExponential(1)} Ub=${s.bulk().toFixed(6)} -dPdx=${s.dpdx.toFixed(5)}`); }
-  if (!isFinite(s.u[0])) { console.log('NaN'); break; }
+  if (!isFinite(s.u[0])) { console.log('NaN'); process.exitCode = 1; break; }
 }
 console.log('steps', s.nstep, 'ms/step', ((Date.now()-t0)/s.nstep).toFixed(2));
