@@ -91,7 +91,8 @@ node test/mms.js all
 
 The MMS and TS programs check their results: orders of accuracy, errors on the finest grid, divergence and finite values. A line
 `FAIL` names each limit that is exceeded, the last line is `PASS` or `FAIL`, and the exit status is 1 after a failure. In
-single precision (C++) the limits are wider and orders in time are not checked, because rounding errors dominate there.
+single precision (C++) orders in time are not checked and the accuracy of the waves only for CFL above 1, because rounding
+errors dominate at small time steps.
 
 Results (Re = 100 for the grid refinement, Re = 1000 for the time refinement; largest error of u, v, w):
 
@@ -188,7 +189,7 @@ Grids are N_x × N_y; the oblique waves use N_z = N_x.
   stages are stable at 1.5 and blow up at 2.3, four are stable at 2.5 and blow up at 3.7. The default 2.5 is inside the
   limit, and the setup form accepts at most 2.8. Turbulent flow tolerates somewhat more (see above).
 - Single precision agrees with double at practical time steps (growth rate within 0.5 % at CFL 1.2 and 2.5), but the
-  Blasius growth rate scatters by up to about 13 % for CFL below 0.6, where the increments approach the rounding error of
+  Blasius growth rate scatters by up to about 13 % for CFL between 0.08 and 0.6 (41 % at CFL 0.06 in the grid refinement), where the increments approach the rounding error of
   the velocity (wave amplitude 10⁻³). Use `-DOCDNS_DOUBLE` for such runs.
 
 ## Android app

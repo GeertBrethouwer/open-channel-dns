@@ -6,8 +6,8 @@
 // A small wave is added to the base flow and advanced with the full nonlinear solver. Reported:
 // growth rate w_i and phase speed c from the Fourier amplitude of the wave, and the rms difference between
 // the computed and the exact wave at the end, relative to the exact wave.
-// Exit status 1 if a limit is exceeded (lines "FAIL"): on 64x128 the errors of w_i and c, and in double precision the
-// ratio of the wave errors in the grid refinement. Runs above the stability limit are expected to blow up.
+// Exit status 1 if a limit is exceeded (lines "FAIL"): on 64x128 the errors of w_i, c and the wave (single
+// precision: only for CFL > 1), and in double precision the ratio of the wave errors in the grid refinement. Runs above the stability limit are expected to blow up.
 #include <algorithm>
 #include <complex>
 #include <cstdio>
@@ -145,12 +145,15 @@ void check(bool ok, const char* what) {
   if (!ok) { std::printf("FAIL: %s\n", what); ++failed; }
 }
 constexpr bool DBL = sizeof(real) == 8;
-// run on 64x128: single precision scatters at small time steps (README.md)
+// run on 64x128. In single precision the accuracy is checked for CFL > 1 only: at smaller time steps the increments
+// approach the rounding error of the velocity and the growth rate scatters (README.md).
 void checkFine(const Mode& m, const Result& r) {
-  check(std::fabs(r.wi - m.wi) < (DBL ? 4e-4 : 2.5e-3), "growth rate");
-  check(std::fabs(r.c * m.a / m.wr - 1) < (DBL ? 0.004 : 0.02), "phase speed");
-  check(r.err < (DBL ? 0.035 : 0.25), "wave error");
+  check(std::isfinite(r.wi + r.c + r.err), "NaN or Inf");
   check(r.div < (DBL ? 1e-11 : 1e-4), "divergence");
+  if (!DBL && r.cfl0 < 1) return;
+  check(std::fabs(r.wi - m.wi) < 4e-4, "growth rate");
+  check(std::fabs(r.c * m.a / m.wr - 1) < 0.004, "phase speed");
+  check(r.err < 0.035, "wave error");
 }
 
 }  // namespace
