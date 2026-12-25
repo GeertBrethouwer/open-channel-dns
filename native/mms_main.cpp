@@ -1,6 +1,7 @@
 // Manufactured-solution (MMS) test of the native solver; the same exact solution as test/mms.js.
 //   c++ -O3 -std=c++17 -DOCDNS_DOUBLE native/mms_main.cpp -o build/ocdns_mms
 // Usage: ocdns_mms [space|time|pressure|ptime|all] [threads] [Re]
+// Exit status 1 if a limit is exceeded (lines "FAIL"): finite values, divergence, order, error on the finest grid.
 //
 // Exact solution (no-slip wall at y = 0, free-slip surface at y = 1), a = 2 pi/Lx, b = 2 pi/Lz:
 //   x-y mode   u =  A1 G'(y) sin(ax),          v = -a A1 G(y) cos(ax)
@@ -101,6 +102,12 @@ struct Exact {
   }
 };
 
+int failed = 0;
+void check(bool ok, const char* what) {
+  if (!ok) { std::printf("FAIL: %s\n", what); ++failed; }
+}
+constexpr bool DBL = sizeof(real) == 8;  // orders in time are checked in double precision only (rounding errors)
+
 struct Run {
   std::vector<double> u, v, w;
   double eu, ev, ew, div, ep = 0;
@@ -148,13 +155,15 @@ Run run(int rk, int nx, int ny, int nz, double Re, double dt, double T, int thre
         if (j > 0) r.ev = std::max(r.ev, std::fabs(r.v[I] - E.value(E.v, (i + 0.5) * dx, s.yf[j], (k + 0.5) * dz, s.t)));
       }
   r.div = s.maxDiv();
-  if (pressure)  // computed pressure
-    for (int j = 0; j < Ny; ++j) {
-      const double m = s.planeMean(s.prs, j);  // the exact pressure has zero plane mean
+  if (pressure) {  // computed pressure: known up to one constant; the exact pressure has zero mean
+    const double m = s.bulk(s.prs);
+    for (int j = 0; j < Ny; ++j)
       for (int k = 0; k < Nz; ++k)
         for (int i = 0; i < Nx; ++i)
           r.ep = std::max(r.ep, std::fabs(s.prs[id(i, j, k)] - m - E.value(E.p, (i + 0.5) * dx, s.yc[j], (k + 0.5) * dz, s.t)));
-    }
+  }
+  check(s.finite() && std::isfinite(r.eu + r.ev + r.ew + r.ep), "NaN or Inf");
+  check(r.div < (DBL ? 1e-11 : 1e-4), "divergence");
   return r;
 }
 Run run(int rk, int N, double Re, double dt, double T, int threads) {
@@ -173,6 +182,9 @@ int main(int argc, char** argv) {
   const std::string which = argc > 1 ? argv[1] : "all";
   const int threads = argc > 2 ? std::atoi(argv[2]) : 4;
   const double ReT = argc > 3 ? std::atof(argv[3]) : 1000;
+  bool known = false;
+  for (const char* q : {"space", "time", "pressure", "ptime", "all"}) known = known || which == q;
+  if (!known) { std::printf("unknown test %s\n", which.c_str()); return 1; }
   std::printf("precision: %s\n", sizeof(real) == 4 ? "single (float)" : "double");
   if (which == "space" || which == "all") {
     for (int rk : {3, 4}) {
@@ -184,6 +196,7 @@ int main(int argc, char** argv) {
         std::printf("N = %3d   %.2e  %.2e  %.2e   div %.1e", N, r.eu, r.ev, r.ew, r.div);
         if (prev > 0) std::printf("   order %.2f", std::log(prev / m) / std::log(2.0));
         std::printf("\n");
+        if (N == 64) check(m < 0.012 && std::log2(prev / m) > 1.9, "error or order in space");
         prev = m;
       }
     }
@@ -200,6 +213,7 @@ int main(int argc, char** argv) {
         std::printf("dt = %.4f   %.2e  %.2e  %.2e", dt, eu, ev, ew);
         if (prev > 0) std::printf("   order %.2f", std::log(prev / m) / std::log(2.0));
         std::printf("\n");
+        if (DBL && prev > 0) check(std::log2(prev / m) > (rk == 3 ? 2.8 : 1.9), "order in time");
         prev = m;
       }
     }
@@ -213,6 +227,7 @@ int main(int argc, char** argv) {
       std::printf("%2dx%2dx%2d   %.2e  %.2e  %.2e  %.2e   div %.1e", 12 * q, 15 * q, 10 * q, e[0], e[1], e[2], e[3], r.div);
       if (prev[0] > 0) { std::printf("   orders"); for (int c = 0; c < 4; ++c) std::printf(" %.2f", std::log(prev[c] / e[c]) / std::log(2.0)); }
       std::printf("\n");
+      if (q == 4) for (int c = 0; c < 4; ++c) check(std::log2(prev[c] / e[c]) > 1.8, "order in space, with pressure");
       std::copy(e, e + 4, prev);
     }
   }
@@ -227,9 +242,11 @@ int main(int argc, char** argv) {
         std::printf("dt = %.4f   %.2e", dt, m);
         if (prev > 0) std::printf("   order %.2f", std::log(prev / m) / std::log(2.0));
         std::printf("\n");
+        if (DBL && prev > 0) check(std::log2(prev / m) > 1.9, "order in time");
         prev = m;
       }
     }
   }
-  return 0;
+  std::printf("%s\n", failed ? "FAIL" : "PASS");
+  return failed ? 1 : 0;
 }

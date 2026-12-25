@@ -16,6 +16,7 @@
  * Run with Node.js:    node test/mms.js [test]
  *      or JavaScriptCore: jsc src/solver.js test/mms.js -- [test]
  * test = space (grid refinement), time (dt refinement), all (default)
+ * Fails (exit status 1) if a limit is exceeded: divergence, order, error on the finest grid.
  */
 const out = typeof print === "function" ? print : console.log;
 const DNS = typeof OpenChannelDNS !== "undefined" ? OpenChannelDNS : require("../src/solver.js").OpenChannelDNS;
@@ -121,6 +122,9 @@ function run(opt, dt, T) {
 
 const fmt = (x) => x.toExponential(2);
 const which = argv[0] || "all";
+let failed = 0;
+const check = (ok, what) => { if (!ok) { out("FAIL: " + what); failed++; } };   // ok is false for NaN
+check(["space", "time", "all"].includes(which), "unknown test " + which);
 
 if (which === "space" || which === "all") {
   for (const rk of [3, 4]) {
@@ -131,6 +135,8 @@ if (which === "space" || which === "all") {
       const e = s.err, m = Math.max(...e);
       out(`N = ${String(N).padStart(3)}   ${e.map(fmt).join("  ")}   div ${fmt(s.maxDiv())}` +
           (prev ? `   order ${(Math.log(prev / m) / Math.LN2).toFixed(2)}` : ""));
+      check(s.maxDiv() < 1e-11, "divergence");
+      if (N === 32) check(m < 0.05 && Math.log2(prev / m) > 1.9, "error or order in space");
       prev = m;
     }
   }
@@ -148,9 +154,13 @@ if (which === "time" || which === "all") {
       let m = 0;
       const e = ["u", "v", "w"].map((c) => { let x = 0; for (let I = 0; I < s[c].length; I++) x = Math.max(x, Math.abs(s[c][I] - ref[c][I])); m = Math.max(m, x); return x; });
       out(`dt = ${dt.toFixed(4)}   ${e.map(fmt).join("  ")}` + (prev ? `   order ${(Math.log(prev / m) / Math.LN2).toFixed(2)}` : ""));
+      if (prev) check(Math.log2(prev / m) > (rk === 3 ? 2.8 : 1.9), "order in time");
       prev = m;
     }
   }
 }
+
+out(failed ? "FAIL" : "PASS");
+if (failed) { if (typeof process !== "undefined") process.exitCode = 1; else throw new Error("test failed"); }
 
 if (typeof module !== "undefined") module.exports = { exactModel, evalComp, force, run };
