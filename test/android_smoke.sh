@@ -21,6 +21,8 @@ keytool -genkeypair -keystore /tmp/t.ks -storepass throwaway -alias t -keyalg RS
 "$ADB" install /tmp/test.apk
 "$ADB" logcat -c
 "$ADB" shell am start -W -n "$ID/.MainActivity"
+pid=$("$ADB" shell pidof "$ID" | tr -d '\r' || true)
+[ -n "$pid" ] || { echo "FAIL: the app did not start"; "$ADB" logcat -d | grep -A15 -E 'FATAL EXCEPTION|Fatal signal' || true; exit 1; }
 
 # Text of the page as seen by accessibility services, one node per line
 dump() { "$ADB" shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 && "$ADB" shell cat /sdcard/ui.xml | tr '>' '>\n' | sed 's/></>\n</g' > smoke/ui.xml; }
@@ -45,8 +47,12 @@ sleep 4
 for _ in 1 2 3 4 5; do dump && break; sleep 3; done
 "$ADB" exec-out screencap -p > smoke/paused.png
 grep -oE '(text|content-desc)="[^"]+"' smoke/ui.xml > smoke/text.txt; head -20 smoke/text.txt
-"$ADB" shell pidof "$ID" > /dev/null || { echo "FAIL: the app is not running"; exit 1; }
-"$ADB" logcat -d | grep -E 'FATAL EXCEPTION|Fatal signal|UnsatisfiedLink' && { echo "FAIL: crash"; exit 1; }
+# Only the app's own process counts: uiautomator, the tool behind dump(), sometimes crashes itself.
+# A crashing process logs its own exception or signal; an app that was restarted has another pid.
+"$ADB" logcat -d --pid="$pid" > smoke/logcat_app.txt
+grep -A15 -E 'FATAL EXCEPTION|Fatal signal|UnsatisfiedLink' smoke/logcat_app.txt && { echo "FAIL: crash"; exit 1; }
+now=$("$ADB" shell pidof "$ID" | tr -d '\r' || true)
+[ "$now" = "$pid" ] || { echo "FAIL: the app stopped or was restarted (pid $pid, now ${now:-none})"; exit 1; }
 # The page cannot fall back to JavaScript in the app, but check that Android really loaded the C++ library.
 "$ADB" logcat -d > smoke/logcat.txt
 grep -m1 -E 'libocdns\.so.*: ok' smoke/logcat.txt || { grep libocdns smoke/logcat.txt; echo "FAIL: libocdns.so was not loaded"; exit 1; }
